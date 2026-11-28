@@ -18,6 +18,7 @@ from flow.harness import Harness
 from flow.llm import CloudLLM, load_model_key
 from flow.notice import clear_notice, publish_notice, read_notice
 from flow.mail import ImapReader, load_mail_account
+from flow.microsoft import MicrosoftAuthError, ensure_access_token, sign_in
 from flow.paths import ensure_user_data, whatsapp_session
 from flow.send import SmtpSender, load_smtp_target
 from flow.whatsapp import WhatsAppReader, WhatsAppSender, commit_cursor, pair, session_ready
@@ -63,6 +64,7 @@ class Controller(QObject):
         self._qr_clock: QTimer | None = None
         self._pairing = False
         self._cycle_thread: threading.Thread | None = None
+        self._signin_thread: threading.Thread | None = None
         self._search_generation = 0
         self.backgroundDone.connect(self._reload)
         self.searchChoiceReady.connect(self._show_search_choice, Qt.ConnectionType.QueuedConnection)
@@ -142,12 +144,23 @@ class Controller(QObject):
         account = load_mail_account(self._data_dir)
         if account is not None:
             try:
-                result = ImapReader(db, self._data_dir).ingest(
-                    account.imap_host,
-                    account.imap_port,
-                    account.user,
-                    account.password,
-                )
+                token = self._microsoft_access_token(account)
+                reader = ImapReader(db, self._data_dir)
+                if token:
+                    result = reader.ingest(
+                        account.imap_host,
+                        account.imap_port,
+                        account.user,
+                        account.password,
+                        token,
+                    )
+                else:
+                    result = reader.ingest(
+                        account.imap_host,
+                        account.imap_port,
+                        account.user,
+                        account.password,
+                    )
                 if getattr(result, "failures", []):
                     ok = False
                     errors.append(f"E-mail: {len(result.failures)} mensagem(ns) não gravada(s).")
@@ -177,13 +190,15 @@ class Controller(QObject):
             if account is None or target is None:
                 return False
             host, port = target
-            return SmtpSender(db).send(
-                draft_id,
-                host,
-                port,
-                account.user,
-                account.password,
-            )
+            try:
+                token = self._microsoft_access_token(account)
+            except MicrosoftAuthError as exc:
+                publish_notice(self._data_dir, str(exc))
+                return False
+            sender = SmtpSender(db)
+            if token:
+                return sender.send(draft_id, host, port, account.user, account.password, token)
+            return sender.send(draft_id, host, port, account.user, account.password)
         if channel == "whatsapp":
             if not session_ready(whatsapp_session(self._data_dir)):
                 return False
@@ -245,6 +260,36 @@ class Controller(QObject):
     @Property(str, notify=surfaceChanged)
     def notice(self) -> str:
         return self._notice
+
+    @Property(bool, notify=surfaceChanged)
+    def microsoftAccount(self) -> bool:  # noqa: N802
+        account = load_mail_account(self._data_dir)
+        return account is not None and account.auth == "microsoft"
+
+    @Slot()
+    def signInMicrosoft(self) -> None:  # noqa: N802
+        """O navegador abre fora da janela. O aviso volta quando termina."""
+        if self._signin_thread is not None and self._signin_thread.is_alive():
+            return
+        self._signin_thread = threading.Thread(target=self._run_microsoft_sign_in, daemon=True)
+        self._signin_thread.start()
+
+    def _run_microsoft_sign_in(self) -> None:
+        try:
+            sign_in(self._data_dir)
+            clear_notice(self._data_dir)
+            publish_notice(self._data_dir, "Conta Microsoft conectada.")
+        except MicrosoftAuthError as exc:
+            publish_notice(self._data_dir, str(exc))
+        except Exception:
+            publish_notice(self._data_dir, "O login da Microsoft falhou.")
+        finally:
+            self.backgroundDone.emit()
+
+    def _microsoft_access_token(self, account) -> str:
+        if account.auth != "microsoft":
+            return ""
+        return ensure_access_token(self._data_dir)
 
     @Slot(int, str, result=bool)
     def approve(self, draft_id: int, displayed_version: str) -> bool:

@@ -16,6 +16,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from flow.incoming import IngestResult, keep_each, open_entry
+from flow.microsoft import imap_xoauth2
 from flow.paths import store_document
 
 
@@ -29,16 +30,18 @@ class ImapReader:
     def tool_names(self) -> tuple[str, ...]:
         return (self.name,)
 
-    def ingest(self, host: str, port: int, user: str, password: str) -> IngestResult:
+    def ingest(
+        self, host: str, port: int, user: str, password: str, access_token: str = ""
+    ) -> IngestResult:
         """Lê só o que chegou depois do cursor e grava entrada e documento. Não envia.
 
         O cursor vai para `store_meta` na mesma transação das entradas: ou os dois
-        ficam, ou nenhum fica.
+        ficam, ou nenhum fica. Com token, a entrada é XOAUTH2.
         """
         self._docs.mkdir(parents=True, exist_ok=True)
         self._account = user
         key = _cursor_key(host, user)
-        batch = _fetch(host, port, user, password, _load_cursor(self._db, key))
+        batch = _fetch(host, port, user, password, _load_cursor(self._db, key), access_token)
         items = [item if isinstance(item, FetchedMail) else FetchedMail(None, item) for item in batch]
         result = keep_each(self._db, [item.raw for item in items], self._save)
         validity = getattr(batch, "uidvalidity", None)
@@ -145,11 +148,19 @@ def _response_number(imap, name: str) -> int | None:
 
 
 def _fetch(
-    host: str, port: int, user: str, password: str, cursor: dict | None = None
+    host: str,
+    port: int,
+    user: str,
+    password: str,
+    cursor: dict | None = None,
+    access_token: str = "",
 ) -> MailBatch:
     """Só o que veio depois do cursor. Sem cursor, ou caixa recriada, só os últimos dias."""
     with _imap(host, port) as imap:
-        imap.login(user, password)
+        if access_token:
+            imap.authenticate("XOAUTH2", imap_xoauth2(user, access_token))
+        else:
+            imap.login(user, password)
         imap.select("INBOX", readonly=True)
         validity = _response_number(imap, "UIDVALIDITY")
         if validity is None:
@@ -282,6 +293,8 @@ class MailAccount:
     imap_port: int
     user: str
     password: str
+    auth: str = "password"
+    client_id: str = ""
 
 
 def load_mail_account(data_dir: Path) -> MailAccount | None:
@@ -289,23 +302,28 @@ def load_mail_account(data_dir: Path) -> MailAccount | None:
 
     O arquivo antigo, com um host e uma porta, chega até aqui.
     Os campos de envio ficam no remetente.
+    `auth` microsoft não exige senha; o token fica em outro arquivo.
     """
     data = _read_mail_file(data_dir)
     if data is None:
         return None
     user = str(data.get("user") or "").strip()
-    password = data.get("password")
     imap_host = _field(data, "imap_host", "host")
     imap_port = _number(data, "imap_port", "port")
-    if (
-        not imap_host
-        or imap_port is None
-        or not user
-        or not isinstance(password, str)
-        or password == ""
-    ):
+    if not imap_host or imap_port is None or not user:
         return None
-    return MailAccount(imap_host, imap_port, user, password)
+    auth = str(data.get("auth") or "password").strip().casefold()
+    if auth == "password":
+        password = data.get("password")
+        if not isinstance(password, str) or password == "":
+            return None
+        return MailAccount(imap_host, imap_port, user, password)
+    if auth != "microsoft":
+        return None
+    client_id = _field(data, "client_id")
+    if not client_id:
+        return None
+    return MailAccount(imap_host, imap_port, user, "", auth="microsoft", client_id=client_id)
 
 
 def _read_mail_file(data_dir: Path) -> dict | None:
