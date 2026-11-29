@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from flow.mail import _number, _read_mail_file, verified_context
+from flow.microsoft import smtp_xoauth2
 from flow.store import add_sent_trecho
 
 
@@ -41,7 +42,15 @@ class SmtpSender:
             return ()
         return (self._tool.name,)
 
-    def send(self, draft_id: int, host: str, port: int, sender: str, password: str) -> bool:
+    def send(
+        self,
+        draft_id: int,
+        host: str,
+        port: int,
+        sender: str,
+        password: str,
+        access_token: str = "",
+    ) -> bool:
         """Entrega o rascunho aprovado. Grava em curso antes de sair."""
         delivery = reserve_delivery(self._db, draft_id, "email", _single_email_recipient)
         if delivery is None:
@@ -56,6 +65,7 @@ class SmtpSender:
             password,
             delivery.subject,
             delivery.reply_to,
+            access_token,
         )
         if delivered is False:
             self._tool = None
@@ -187,6 +197,7 @@ def _deliver(
     password: str,
     subject: str = "",
     reply_to: str = "",
+    access_token: str = "",
 ) -> bool:
     """Falha ao abrir ou entrar devolve falso. Falha depois do envio sobe."""
     try:
@@ -208,7 +219,10 @@ def _deliver(
         return False
     try:
         if host != "127.0.0.1":
-            smtp.login(sender, password)
+            if access_token:
+                smtp.auth("XOAUTH2", smtp_xoauth2(sender, access_token))
+            else:
+                smtp.login(sender, password)
     except Exception:
         _close_smtp(smtp)
         return False

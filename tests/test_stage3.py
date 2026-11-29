@@ -237,5 +237,7 @@ class WindowCallsOnlyTheControllerTest(unittest.TestCase):
                 "whatsappNotice",
                 "notice",
                 "qrImage",
+                "microsoftAccount",
+                "signInMicrosoft",
             }
         )

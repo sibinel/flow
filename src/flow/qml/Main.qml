@@ -164,6 +164,15 @@ ApplicationWindow {
             Layout.fillWidth: true
         }
 
+        Button {
+            text: "Entrar com a Microsoft"
+            visible: controller ? controller.microsoftAccount : false
+            implicitHeight: 40
+            font.pixelSize: 14
+            font.capitalization: Font.MixedCase
+            onClicked: controller.signInMicrosoft()
+        }
+
         Image {
             visible: controller.qrImage.length > 0
             source: controller.qrImage.length > 0 ? controller.qrImage : ""
