@@ -48,4 +48,4 @@ Cada ciclo monta a mesma fila:
 - follow-up para aprovar
 - documento para arquivar
 
-O padrão é um ciclo de manhã. A quantidade e os horários são parametrizados. O que chega entre um ciclo e outro espera o próximo.
+O padrão é um ciclo de manhã. A faixa do dia, com hora de início, hora de fim e intervalo em minutos, é parametrizada. Um arquivo antigo, com quantidade e horários, continua valendo. O que chega entre um ciclo e outro espera o próximo.
