@@ -19,16 +19,30 @@ from flow.whatsapp import commit_cursor, discard_cursor
 from flow.when import parse_received
 
 _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+_RANGE_KEYS = ("horaInicio", "horaFim", "intervaloEmMinutos")
 
 
 @dataclass(frozen=True)
 class CycleConfig:
-    """Quantidade de ciclos no dia e os horários. O padrão é um, às 08:00."""
+    """Faixa do dia, ou a lista antiga de horários. O padrão é um ciclo às 08:00."""
 
     quantity: int = 1
     times: tuple[str, ...] = ("08:00",)
+    start: str | None = None
+    end: str | None = None
+    interval_minutes: int | None = None
 
     def __post_init__(self) -> None:
+        if self.start is not None or self.end is not None or self.interval_minutes is not None:
+            if self.start is None or self.end is None or self.interval_minutes is None:
+                raise ValueError("faixa de horário inválida")
+            if _TIME.fullmatch(self.start) is None or _TIME.fullmatch(self.end) is None:
+                raise ValueError("horário inválido")
+            if self.end < self.start:
+                raise ValueError("hora de fim anterior à de início")
+            if type(self.interval_minutes) is not int or self.interval_minutes < 1:
+                raise ValueError("intervalo inválido")
+            return
         if self.quantity < 1 or len(self.times) < self.quantity:
             raise ValueError("quantidade ou horário inválido")
         for item in self.times:
@@ -36,7 +50,9 @@ class CycleConfig:
                 raise ValueError("horário inválido")
 
     def slots(self) -> tuple[str, ...]:
-        """Os primeiros horários configurados, em ordem do dia e sem repetir."""
+        """Horários do dia, em ordem e sem repetir."""
+        if self.start is not None and self.end is not None and self.interval_minutes is not None:
+            return _range_slots(self.start, self.end, self.interval_minutes)
         return tuple(sorted(set(self.times[: self.quantity])))
 
 
@@ -58,9 +74,15 @@ def config_path(data_dir: Path) -> Path:
 def load_config(data_dir: Path) -> CycleConfig:
     path = config_path(data_dir)
     if not path.is_file():
-        return CycleConfig()
+        return _default_config()
     data = json.loads(path.read_text(encoding="utf-8"))
-    return CycleConfig(int(data["quantidade"]), tuple(data["horarios"]))
+    if not isinstance(data, dict):
+        raise ValueError("ciclo.json inválido")
+    if any(key in data for key in _RANGE_KEYS):
+        return _config_from_range(data)
+    if "quantidade" in data or "horarios" in data:
+        return CycleConfig(int(data["quantidade"]), tuple(data["horarios"]))
+    raise ValueError("ciclo.json inválido")
 
 
 def save_config(data_dir: Path, config: CycleConfig, ultimo: str | None = None) -> None:
@@ -68,10 +90,17 @@ def save_config(data_dir: Path, config: CycleConfig, ultimo: str | None = None) 
     current: dict = {}
     if path.is_file():
         current = json.loads(path.read_text(encoding="utf-8"))
-    payload: dict = {
-        "quantidade": config.quantity,
-        "horarios": list(config.times),
-    }
+    if config.start is not None and config.end is not None and config.interval_minutes is not None:
+        payload: dict = {
+            "horaInicio": config.start,
+            "horaFim": config.end,
+            "intervaloEmMinutos": config.interval_minutes,
+        }
+    else:
+        payload = {
+            "quantidade": config.quantity,
+            "horarios": list(config.times),
+        }
     if ultimo is not None:
         payload["ultimo"] = ultimo
     elif current.get("ultimo"):
@@ -79,6 +108,42 @@ def save_config(data_dir: Path, config: CycleConfig, ultimo: str | None = None) 
     if payload == current:
         return
     _write_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
+
+def _default_config() -> CycleConfig:
+    return CycleConfig(start="08:00", end="08:00", interval_minutes=60)
+
+
+def _config_from_range(data: dict) -> CycleConfig:
+    if not all(key in data for key in _RANGE_KEYS):
+        raise ValueError("faixa de horário inválida")
+    start = data["horaInicio"]
+    end = data["horaFim"]
+    interval = data["intervaloEmMinutos"]
+    if not isinstance(start, str) or not isinstance(end, str):
+        raise ValueError("horário inválido")
+    return CycleConfig(start=start.strip(), end=end.strip(), interval_minutes=interval)
+
+
+def _minutes(value: str) -> int:
+    hour, minute = value.split(":")
+    return int(hour) * 60 + int(minute)
+
+
+def _clock(minutes: int) -> str:
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def _range_slots(start: str, end: str, interval: int) -> tuple[str, ...]:
+    """Do início até o último horário que ainda cabe na hora de fim."""
+    begin = _minutes(start)
+    finish = _minutes(end)
+    slots: list[str] = []
+    cursor = begin
+    while cursor <= finish:
+        slots.append(_clock(cursor))
+        cursor += interval
+    return tuple(slots)
 
 
 def _write_atomic(path: Path, text: str) -> None:

@@ -200,10 +200,15 @@ class WindowLinkTest(unittest.TestCase):
         )
         self.db.commit()
         path = Path(self.controller.dataDirectory) / "ciclo.json"
-        data = json.loads(path.read_text(encoding="utf-8"))
-        data.pop("ultimo", None)
-        data["horarios"] = ["19:40"]
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        path.write_text(
+            json.dumps(
+                {"horaInicio": "19:40", "horaFim": "19:40", "intervaloEmMinutos": 60},
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
         self._write_mail_account()
         self._write_session()
         seen.clear()

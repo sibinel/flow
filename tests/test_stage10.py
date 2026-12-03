@@ -123,8 +123,9 @@ class DayCycleTest(unittest.TestCase):
             "nova",
         )
         saved = self._config()
-        self.assertEqual(saved["quantidade"], 1)
-        self.assertEqual(saved["horarios"], ["08:00"])
+        self.assertEqual(saved["horaInicio"], "08:00")
+        self.assertEqual(saved["horaFim"], "08:00")
+        self.assertEqual(saved["intervaloEmMinutos"], 60)
         self.assertEqual(saved["ultimo"], "2026-11-22T08:00:00")
 
         morning = datetime(2026, 11, 23, 8, 0)
