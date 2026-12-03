@@ -55,6 +55,41 @@ function qrNeeded() {
   return error
 }
 
+function revisionFromServiceWorker(text) {
+  const match = String(text).match(/client_revision\\?":\s*(\d+)/)
+  if (!match) return null
+  const revision = Number(match[1])
+  if (!Number.isInteger(revision) || revision <= 0) return null
+  return [2, 3000, revision]
+}
+
+function closeOutcome(code) {
+  if (code === DisconnectReason.restartRequired) return 'restart'
+  if (code === DisconnectReason.loggedOut) return 'loggedOut'
+  if (Number.isInteger(code) && code > 0) return `close:${code}`
+  return 'close'
+}
+
+function closeMessage(outcome) {
+  const prefix = 'close:'
+  if (typeof outcome === 'string' && outcome.startsWith(prefix)) {
+    return `conexão fechada (${outcome.slice(prefix.length)})`
+  }
+  return 'conexão fechada'
+}
+
+async function webVersion() {
+  try {
+    const response = await fetch('https://web.whatsapp.com/sw.js', {
+      signal: AbortSignal.timeout(10000),
+    })
+    if (!response.ok) return null
+    return revisionFromServiceWorker(await response.text())
+  } catch {
+    return null
+  }
+}
+
 function end(sock) {
   try {
     sock.end(undefined)
@@ -111,16 +146,14 @@ function waitConnection(sock, folder, allowQr) {
       }
       if (update.connection === 'open') finish('open')
       if (update.connection === 'close') {
-        const code = update.lastDisconnect?.error?.output?.statusCode
-        if (code === DisconnectReason.restartRequired) finish('restart')
-        else if (code === DisconnectReason.loggedOut) finish('loggedOut')
-        else finish('close')
+        finish(closeOutcome(update.lastDisconnect?.error?.output?.statusCode))
       }
     })
   })
 }
 
 async function connect(folder, allowQr, onSocket) {
+  const version = await webVersion()
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const { state, saveCreds } = await useMultiFileAuthState(folder)
     if (!allowQr && state.creds.registered !== true) throw qrNeeded()
@@ -129,6 +162,7 @@ async function connect(folder, allowQr, onSocket) {
         creds: state.creds,
         keys: makeCacheableSignalKeyStore(state.keys, logger),
       },
+      ...(version ? { version } : {}),
       logger,
       browser: Browsers.ubuntu('Flow'),
       markOnlineOnConnect: false,
@@ -143,7 +177,8 @@ async function connect(folder, allowQr, onSocket) {
     }
     end(sock)
     if (outcome === 'qr' || outcome === 'loggedOut') throw qrNeeded()
-    if (outcome !== 'restart') throw new Error('conexão fechada')
+    if (outcome === 'restart') continue
+    throw new Error(closeMessage(outcome))
   }
   throw new Error('não conectou')
 }
