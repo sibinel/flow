@@ -111,11 +111,23 @@ class AccountFileTest(unittest.TestCase):
             self.assertEqual(account.client_id, "cliente-app")
             self.assertEqual(account.user, "voce@hotmail.com")
 
-    def test_microsoft_without_client_id_does_not_load(self) -> None:
+    def test_microsoft_without_client_id_uses_the_flow_app(self) -> None:
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
             _mail(root, auth="microsoft", client_id="")
-            self.assertIsNone(load_mail_account(root))
+            with patch("flow.mail.CLIENT_ID", "app-do-flow"):
+                account = load_mail_account(root)
+        assert account is not None
+        self.assertEqual(account.client_id, "app-do-flow")
+
+    def test_client_id_in_the_file_replaces_the_flow_app(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            _mail(root, auth="microsoft", client_id="outro-app")
+            with patch("flow.mail.CLIENT_ID", "app-do-flow"):
+                account = load_mail_account(root)
+        assert account is not None
+        self.assertEqual(account.client_id, "outro-app")
 
     def test_unknown_auth_does_not_load(self) -> None:
         with tempfile.TemporaryDirectory() as name:
@@ -306,6 +318,7 @@ class BrowserLoginTest(unittest.TestCase):
         self.assertEqual(query["client_id"], ["cliente-app"])
         self.assertEqual(query["code_challenge_method"], ["S256"])
         self.assertTrue(query["redirect_uri"][0].startswith("http://127.0.0.1:"))
+        self.assertEqual(query["login_hint"], ["voce@hotmail.com"])
         scopes = set(query["scope"][0].split())
         self.assertEqual(
             scopes,
@@ -320,6 +333,32 @@ class BrowserLoginTest(unittest.TestCase):
         self.assertEqual(query["code_challenge"], [challenge])
         self.assertEqual(forms[0]["code"], "auth-code")
         self.assertNotIn("auth-code", json.dumps(stored))
+
+    def test_missing_client_id_does_not_open_the_browser(self) -> None:
+        opened: list[str] = []
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            _mail(root, auth="microsoft", client_id="")
+            with patch("flow.mail.CLIENT_ID", ""):
+                with self.assertRaises(MicrosoftAuthError) as caught:
+                    sign_in(root, open_browser=opened.append, post=lambda url, form: {}, timeout=1)
+        self.assertEqual(opened, [])
+        self.assertIn("sem o client_id", str(caught.exception))
+
+    def test_missing_client_id_does_not_refresh(self) -> None:
+        now = datetime(2026, 11, 28, 15, 0, tzinfo=timezone.utc)
+
+        def post(url, form):
+            raise AssertionError("renovou")
+
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            _mail(root, auth="microsoft", client_id="")
+            _token(root, "acesso-velho", "refresh-velho", now - timedelta(minutes=1))
+            with patch("flow.mail.CLIENT_ID", ""):
+                with self.assertRaises(MicrosoftAuthError) as caught:
+                    ensure_access_token(root, now=now, post=post)
+        self.assertIn("sem o client_id", str(caught.exception))
 
     def test_denied_login_is_a_short_sentence(self) -> None:
         def post(url, form):

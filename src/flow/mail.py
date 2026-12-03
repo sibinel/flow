@@ -16,7 +16,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from flow.incoming import IngestResult, keep_each, open_entry
-from flow.microsoft import imap_xoauth2
+from flow.microsoft import CLIENT_ID, imap_xoauth2
 from flow.paths import store_document
 
 
@@ -302,7 +302,8 @@ def load_mail_account(data_dir: Path) -> MailAccount | None:
 
     O arquivo antigo, com um host e uma porta, chega até aqui.
     Os campos de envio ficam no remetente.
-    `auth` microsoft não exige senha; o token fica em outro arquivo.
+    `auth` microsoft não exige senha; o token fica em outro arquivo. O `client_id`
+    é o do Flow, e o arquivo só o informa para trocar por outro.
     """
     data = _read_mail_file(data_dir)
     if data is None:
@@ -320,9 +321,7 @@ def load_mail_account(data_dir: Path) -> MailAccount | None:
         return MailAccount(imap_host, imap_port, user, password)
     if auth != "microsoft":
         return None
-    client_id = _field(data, "client_id")
-    if not client_id:
-        return None
+    client_id = _field(data, "client_id") or CLIENT_ID
     return MailAccount(imap_host, imap_port, user, "", auth="microsoft", client_id=client_id)
 
 

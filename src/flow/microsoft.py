@@ -28,6 +28,11 @@ SCOPES = (
 )
 _SKEW = timedelta(seconds=120)
 
+# ID do app Flow registrado no Azure (veja o README). Não é segredo: num app
+# desktop, quem protege o login é o PKCE. Vazio, o login avisa e não abre nada.
+CLIENT_ID = ""
+_NO_CLIENT_ID = "O Flow está sem o client_id da Microsoft. Veja o README."
+
 
 class MicrosoftAuthError(Exception):
     """Frase curta. Não carrega token, código nem corpo da resposta."""
@@ -77,20 +82,23 @@ def make_pkce() -> tuple[str, str]:
     return verifier, challenge
 
 
-def authorize_url(*, client_id: str, redirect_uri: str, state: str, code_challenge: str) -> str:
-    query = urllib.parse.urlencode(
-        {
-            "client_id": client_id,
-            "response_type": "code",
-            "redirect_uri": redirect_uri,
-            "response_mode": "query",
-            "scope": " ".join(SCOPES),
-            "state": state,
-            "code_challenge": code_challenge,
-            "code_challenge_method": "S256",
-        }
-    )
-    return f"{AUTHORIZE_URL}?{query}"
+def authorize_url(
+    *, client_id: str, redirect_uri: str, state: str, code_challenge: str, login_hint: str = ""
+) -> str:
+    """Com `login_hint`, a Microsoft já abre na conta do `email.json`."""
+    fields = {
+        "client_id": client_id,
+        "response_type": "code",
+        "redirect_uri": redirect_uri,
+        "response_mode": "query",
+        "scope": " ".join(SCOPES),
+        "state": state,
+        "code_challenge": code_challenge,
+        "code_challenge_method": "S256",
+    }
+    if login_hint:
+        fields["login_hint"] = login_hint
+    return f"{AUTHORIZE_URL}?{urllib.parse.urlencode(fields)}"
 
 
 def post_form(url: str, form: dict) -> dict:
@@ -117,6 +125,8 @@ def ensure_access_token(data_dir: Path, *, now: datetime | None = None, post=Non
     moment = now or datetime.now(timezone.utc)
     if stored.expires_at - _SKEW > moment:
         return stored.access_token
+    if not account.client_id:
+        raise MicrosoftAuthError(_NO_CLIENT_ID)
     sender = post or post_form
     refreshed = _refresh(account.client_id, stored.refresh_token, stored.user, sender, moment)
     save_token(data_dir, refreshed)
@@ -128,8 +138,10 @@ def sign_in(data_dir: Path, *, open_browser=None, post=None, timeout: float = 18
     from flow.mail import load_mail_account
 
     account = load_mail_account(data_dir)
-    if account is None or account.auth != "microsoft" or not account.client_id:
+    if account is None or account.auth != "microsoft":
         raise MicrosoftAuthError("A conta de e-mail não está marcada como Microsoft.")
+    if not account.client_id:
+        raise MicrosoftAuthError(_NO_CLIENT_ID)
     opener = open_browser or webbrowser.open
     sender = post or post_form
     verifier, challenge = make_pkce()
@@ -148,6 +160,7 @@ def sign_in(data_dir: Path, *, open_browser=None, post=None, timeout: float = 18
         redirect_uri=redirect_uri,
         state=state,
         code_challenge=challenge,
+        login_hint=account.user,
     )
     thread = threading.Thread(target=_serve, args=(server, holder, timeout), daemon=True)
     thread.start()

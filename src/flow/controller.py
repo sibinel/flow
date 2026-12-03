@@ -144,23 +144,13 @@ class Controller(QObject):
         account = load_mail_account(self._data_dir)
         if account is not None:
             try:
-                token = self._microsoft_access_token(account)
-                reader = ImapReader(db, self._data_dir)
-                if token:
-                    result = reader.ingest(
-                        account.imap_host,
-                        account.imap_port,
-                        account.user,
-                        account.password,
-                        token,
-                    )
-                else:
-                    result = reader.ingest(
-                        account.imap_host,
-                        account.imap_port,
-                        account.user,
-                        account.password,
-                    )
+                result = ImapReader(db, self._data_dir).ingest(
+                    account.imap_host,
+                    account.imap_port,
+                    account.user,
+                    account.password,
+                    *self._microsoft_access_token(account),
+                )
                 if getattr(result, "failures", []):
                     ok = False
                     errors.append(f"E-mail: {len(result.failures)} mensagem(ns) não gravada(s).")
@@ -195,10 +185,9 @@ class Controller(QObject):
             except MicrosoftAuthError as exc:
                 publish_notice(self._data_dir, str(exc))
                 return False
-            sender = SmtpSender(db)
-            if token:
-                return sender.send(draft_id, host, port, account.user, account.password, token)
-            return sender.send(draft_id, host, port, account.user, account.password)
+            return SmtpSender(db).send(
+                draft_id, host, port, account.user, account.password, *token
+            )
         if channel == "whatsapp":
             if not session_ready(whatsapp_session(self._data_dir)):
                 return False
@@ -286,10 +275,11 @@ class Controller(QObject):
         finally:
             self.backgroundDone.emit()
 
-    def _microsoft_access_token(self, account) -> str:
+    def _microsoft_access_token(self, account) -> tuple[str, ...]:
+        """O token como argumento extra. Conta com senha não ganha argumento."""
         if account.auth != "microsoft":
-            return ""
-        return ensure_access_token(self._data_dir)
+            return ()
+        return (ensure_access_token(self._data_dir),)
 
     @Slot(int, str, result=bool)
     def approve(self, draft_id: int, displayed_version: str) -> bool:
