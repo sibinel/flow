@@ -1,9 +1,11 @@
 /**
  * Ponte da sessão Web. Conta pessoal, protocolo do WhatsApp Web, sem navegador.
- * Sem credenciais registradas, leitura e envio saem antes de abrir a conexão.
+ * Sem sessão pareada, leitura e envio saem antes de abrir a conexão.
+ * O QR grava me e account e deixa registered em falso.
  */
-import { existsSync, readFileSync, unlinkSync } from 'node:fs'
+import { readFileSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
+import { paired, sessionPaired } from './session.mjs'
 import pino from 'pino'
 import QRCode from 'qrcode'
 import makeWASocket, {
@@ -36,16 +38,6 @@ function assertSessionPath(folder) {
   const parts = folder.split(path.sep).map((part) => part.toLowerCase())
   if (parts.includes('documentos')) {
     throw new Error('a sessão do WhatsApp não pode ficar na pasta de documentos')
-  }
-}
-
-function registered(folder) {
-  const file = path.join(folder, 'creds.json')
-  if (!existsSync(file)) return false
-  try {
-    return JSON.parse(readFileSync(file, 'utf8')).registered === true
-  } catch {
-    return false
   }
 }
 
@@ -156,7 +148,7 @@ async function connect(folder, allowQr, onSocket) {
   const version = await webVersion()
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const { state, saveCreds } = await useMultiFileAuthState(folder)
-    if (!allowQr && state.creds.registered !== true) throw qrNeeded()
+    if (!allowQr && !paired(state.creds)) throw qrNeeded()
     const sock = makeWASocket({
       auth: {
         creds: state.creds,
@@ -503,7 +495,7 @@ async function pairDevice(folder) {
 
 try {
   assertSessionPath(session)
-  if (op !== 'pair' && !registered(session)) throw qrNeeded()
+  if (op !== 'pair' && !sessionPaired(session)) throw qrNeeded()
   const result = op === 'pair'
     ? await pairDevice(session)
     : op === 'read'
