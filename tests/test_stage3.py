@@ -216,12 +216,12 @@ class WindowCallsOnlyTheControllerTest(unittest.TestCase):
 
         calls = set(re.findall(r"controller\.(\w+)", qml))
         self.assertIn("approve", calls)
-        self.assertIn("indicate", calls)
+        self.assertIn("indicatePending", calls)
         self.assertTrue(
             calls
             <= {
                 "approve",
-                "indicate",
+                "indicatePending",
                 "createClient",
                 "markPersonal",
                 "selectClient",

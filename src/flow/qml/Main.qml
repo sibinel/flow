@@ -21,6 +21,20 @@ ApplicationWindow {
         return processes.currentValue
     }
 
+    function filePending(reply) {
+        if (controller.indicatePending(
+                window.selectedEntry,
+                clients.currentValue,
+                window.processChoice(),
+                processNumber.text,
+                processTitle.text,
+                reply)) {
+            window.selectedEntry = -1
+            processNumber.text = ""
+            processTitle.text = ""
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 32
@@ -527,6 +541,42 @@ ApplicationWindow {
                             onCountChanged: if (count > 0 && currentIndex < 0) currentIndex = 0
                         }
 
+                        Label {
+                            text: "Novo processo"
+                            color: "#d6d3d1"
+                            font.pixelSize: 13
+                        }
+                        TextField {
+                            id: processNumber
+                            Layout.fillWidth: true
+                            placeholderText: "Número"
+                            color: "#fafaf9"
+                            font.pixelSize: 14
+                            implicitHeight: 40
+                            leftPadding: 12
+                            rightPadding: 12
+                            background: Rectangle {
+                                radius: 8
+                                color: "#292524"
+                                border.color: "#44403c"
+                            }
+                        }
+                        TextField {
+                            id: processTitle
+                            Layout.fillWidth: true
+                            placeholderText: "Título do caso"
+                            color: "#fafaf9"
+                            font.pixelSize: 14
+                            implicitHeight: 40
+                            leftPadding: 12
+                            rightPadding: 12
+                            background: Rectangle {
+                                radius: 8
+                                color: "#292524"
+                                border.color: "#44403c"
+                            }
+                        }
+
                         Button {
                             text: "Indicar"
                             Layout.fillWidth: true
@@ -534,10 +584,16 @@ ApplicationWindow {
                             font.pixelSize: 14
                             font.capitalization: Font.MixedCase
                             enabled: window.selectedEntry >= 0 && clients.currentIndex >= 0
-                            onClicked: {
-                                if (controller.indicate(window.selectedEntry, clients.currentValue, window.processChoice()))
-                                    window.selectedEntry = -1
-                            }
+                            onClicked: window.filePending(false)
+                        }
+                        Button {
+                            text: "Indicar e responder"
+                            Layout.fillWidth: true
+                            implicitHeight: 40
+                            font.pixelSize: 14
+                            font.capitalization: Font.MixedCase
+                            enabled: window.selectedEntry >= 0 && clients.currentIndex >= 0
+                            onClicked: window.filePending(true)
                         }
 
                         Label {
