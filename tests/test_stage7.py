@@ -342,3 +342,29 @@ class WhatsAppSessionTest(unittest.TestCase):
             self.assertNotIn(banned, window)
         self.assertIn("controller.pair_whatsapp()", qml)
         self.assertNotIn("pair_whatsapp", window)
+
+
+class QrSessionTest(unittest.TestCase):
+    def test_qr_file_with_me_and_account_is_ready(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            session = Path(name)
+            (session / "creds.json").write_text(
+                json.dumps(
+                    {
+                        "registered": False,
+                        "me": {"id": "5511900000000:2@s.whatsapp.net"},
+                        "account": {"details": "pareado"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertTrue(session_ready(session))
+
+    def test_me_without_account_stays_stopped(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            session = Path(name)
+            (session / "creds.json").write_text(
+                json.dumps({"registered": False, "me": {"id": "5511900000000:2@s.whatsapp.net"}}),
+                encoding="utf-8",
+            )
+            self.assertFalse(session_ready(session))
