@@ -120,7 +120,11 @@ class SessionRequired(RuntimeError):
 
 
 def session_ready(session: Path) -> bool:
-    """Verdadeiro só com credenciais já registradas. Pasta vazia não conta."""
+    """Verdadeiro com a sessão pareada. Pasta vazia não conta.
+
+    O QR grava `me` e `account` e deixa `registered` em falso.
+    O código de pareamento é que marca `registered`.
+    """
     creds = session / "creds.json"
     if not creds.is_file() or creds.stat().st_size == 0:
         return False
@@ -128,7 +132,14 @@ def session_ready(session: Path) -> bool:
         data = json.loads(creds.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return False
-    return data.get("registered") is True
+    if not isinstance(data, dict):
+        return False
+    if data.get("registered") is True:
+        return True
+    me = data.get("me")
+    account = data.get("account")
+    me_id = me.get("id") if isinstance(me, dict) else ""
+    return isinstance(account, dict) and isinstance(me_id, str) and bool(me_id.strip())
 
 
 def pair(data_dir: Path, runner=None) -> dict:
