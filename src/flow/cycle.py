@@ -277,52 +277,7 @@ class DayCycle:
         return due
 
     def _followup(self, entry_id: int) -> None:
-        found = self._db.execute(
-            """
-            SELECT 1 FROM rascunho
-            WHERE entrada_id = ? AND estado = 'aguardando'
-            """,
-            (entry_id,),
-        ).fetchone()
-        if found is not None:
-            return
-        entry = self._db.execute(
-            "SELECT texto, cliente_id FROM entrada WHERE id = ?",
-            (entry_id,),
-        ).fetchone()
-        if entry is None or entry["cliente_id"] is None:
-            return
-        if self._db.in_transaction:
-            self._db.commit()
-        try:
-            draft = CloudLLM(self._db, api_key=load_model_key(self._data_dir)).complete(
-                "rascunho",
-                client_id=int(entry["cliente_id"]),
-                message=entry["texto"],
-                query=entry["texto"],
-            )
-        except Exception as exc:
-            publish_notice(self._data_dir, str(exc))
-            self._db.execute(
-                "UPDATE entrada SET estado = 'nova' WHERE id = ?",
-                (entry_id,),
-            )
-            self._db.commit()
-            return
-        text = draft.strip()
-        if not text:
-            return
-        self._db.execute(
-            """
-            INSERT INTO rascunho (entrada_id, texto, estado)
-            SELECT ?, ?, 'aguardando'
-            WHERE NOT EXISTS (
-                SELECT 1 FROM rascunho WHERE entrada_id = ? AND estado = 'aguardando'
-            )
-            """,
-            (entry_id, text, entry_id),
-        )
-        self._db.commit()
+        write_followup(self._db, self._data_dir, entry_id)
 
     def _send_approved(self, now: datetime, dispatch) -> list[int]:
         if dispatch is None:
@@ -391,6 +346,69 @@ class DayCycle:
             if _at_or_before(row["recebido_em"], now):
                 pendings.append(int(row["id"]))
         return tuple(drafts), tuple(pendings)
+
+
+def write_followup(
+    connection: sqlite3.Connection,
+    data_dir: Path,
+    entry_id: int,
+    *,
+    reopen_on_failure: bool = True,
+) -> None:
+    """Pede o rascunho de uma entrada já ligada a um cliente.
+
+    No ciclo, a falha devolve a entrada para nova. Na indicação com resposta,
+    a falha deixa a indicação gravada.
+    """
+    found = connection.execute(
+        """
+        SELECT 1 FROM rascunho
+        WHERE entrada_id = ? AND estado = 'aguardando'
+        """,
+        (entry_id,),
+    ).fetchone()
+    if found is not None:
+        return
+    entry = connection.execute(
+        "SELECT texto, cliente_id FROM entrada WHERE id = ?",
+        (entry_id,),
+    ).fetchone()
+    if entry is None or entry["cliente_id"] is None:
+        return
+    if connection.in_transaction:
+        connection.commit()
+    try:
+        draft = CloudLLM(connection, api_key=load_model_key(data_dir)).complete(
+            "rascunho",
+            client_id=int(entry["cliente_id"]),
+            message=entry["texto"],
+            query=entry["texto"],
+        )
+    except Exception as exc:
+        publish_notice(data_dir, str(exc))
+        if reopen_on_failure:
+            connection.execute(
+                "UPDATE entrada SET estado = 'nova' WHERE id = ?",
+                (entry_id,),
+            )
+        connection.commit()
+        return
+    text = draft.strip()
+    if not text:
+        if not reopen_on_failure:
+            publish_notice(data_dir, "O modelo não devolveu texto. A indicação permanece.")
+        return
+    connection.execute(
+        """
+        INSERT INTO rascunho (entrada_id, texto, estado)
+        SELECT ?, ?, 'aguardando'
+        WHERE NOT EXISTS (
+            SELECT 1 FROM rascunho WHERE entrada_id = ? AND estado = 'aguardando'
+        )
+        """,
+        (entry_id, text, entry_id),
+    )
+    connection.commit()
 
 
 def _already_sent(connection: sqlite3.Connection, draft_id: int) -> bool:

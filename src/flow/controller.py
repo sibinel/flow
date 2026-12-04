@@ -13,7 +13,7 @@ from pathlib import Path
 from PySide6.QtCore import Property, QCoreApplication, QObject, Qt, QTimer, Signal, Slot
 
 from flow.classify import Classifier, ReadTool
-from flow.cycle import DayCycle
+from flow.cycle import DayCycle, write_followup
 from flow.harness import Harness
 from flow.llm import CloudLLM, load_model_key
 from flow.notice import clear_notice, publish_notice, read_notice
@@ -64,6 +64,7 @@ class Controller(QObject):
         self._qr_clock: QTimer | None = None
         self._pairing = False
         self._cycle_thread: threading.Thread | None = None
+        self._reply_thread: threading.Thread | None = None
         self._signin_thread: threading.Thread | None = None
         self._search_generation = 0
         self.backgroundDone.connect(self._reload)
@@ -381,6 +382,30 @@ class Controller(QObject):
     @Slot(int, int, int, result=bool)
     def indicate(self, entry_id: int, client_id: int, process_id: int) -> bool:
         """Grava o cliente e, se couber, o processo. Tira a entrada de pendente."""
+        return self._file_pending(entry_id, client_id, process_id, "", "", False)
+
+    @Slot(int, int, int, str, str, bool, result=bool)
+    def indicatePending(  # noqa: N802
+        self,
+        entry_id: int,
+        client_id: int,
+        process_id: int,
+        number: str,
+        title: str,
+        reply: bool,
+    ) -> bool:
+        """Indica a pendência. Com resposta, pede o rascunho fora da janela."""
+        return self._file_pending(entry_id, client_id, process_id, number, title, reply)
+
+    def _file_pending(
+        self,
+        entry_id: int,
+        client_id: int,
+        process_id: int,
+        number: str,
+        title: str,
+        reply: bool,
+    ) -> bool:
         if client_id <= 0 or not self._exists("cliente", client_id):
             return False
         pending = self._db.execute(
@@ -389,17 +414,10 @@ class Controller(QObject):
         ).fetchone()
         if pending is None:
             return False
-        process: int | None
-        if process_id <= 0:
-            process = None
-        else:
-            owner = self._db.execute(
-                "SELECT cliente_id FROM processo WHERE id = ?",
-                (process_id,),
-            ).fetchone()
-            if owner is None or owner["cliente_id"] != client_id:
-                return False
-            process = process_id
+        chosen = self._chosen_process(client_id, process_id, number, title)
+        if chosen is None:
+            return False
+        process, notice = chosen
         changed = self._db.execute(
             """
             UPDATE entrada
@@ -420,10 +438,72 @@ class Controller(QObject):
             """,
             (client_id, entry_id),
         )
+        self._db.execute("DELETE FROM pendencia WHERE entrada_id = ?", (entry_id,))
         add_entry_trecho(self._db, entry_id)
         self._db.commit()
+        if notice:
+            publish_notice(self._data_dir, notice)
         self._reload()
+        self.selectClient(client_id)
+        if reply:
+            self._start_reply(entry_id)
         return True
+
+    def _chosen_process(
+        self,
+        client_id: int,
+        process_id: int,
+        number: str,
+        title: str,
+    ) -> tuple[int | None, str] | None:
+        """O processo da lista, um processo novo, ou nenhum. Os dois campos entram juntos."""
+        clean_number = " ".join(str(number or "").split())
+        clean_title = " ".join(str(title or "").split())
+        if (clean_number == "") != (clean_title == ""):
+            publish_notice(self._data_dir, "Número e título do processo entram juntos.")
+            self._reload()
+            return None
+        if clean_number and clean_title:
+            found = self._db.execute(
+                'SELECT id FROM processo WHERE cliente_id = ? AND "número" = ?',
+                (client_id, clean_number),
+            ).fetchone()
+            if found is not None:
+                return int(found["id"]), (
+                    "Esse número já existe para este cliente. O processo foi reaproveitado."
+                )
+            created = self._db.execute(
+                'INSERT INTO processo (cliente_id, "número", "título") VALUES (?, ?, ?)',
+                (client_id, clean_number, clean_title),
+            ).lastrowid
+            notice = ""
+            if clean_title.casefold() in {"processo", "caso"}:
+                notice = "O título é genérico e pode citar esse processo em quase toda mensagem."
+            return int(created), notice
+        if process_id <= 0:
+            return None, ""
+        owner = self._db.execute(
+            "SELECT cliente_id FROM processo WHERE id = ?",
+            (process_id,),
+        ).fetchone()
+        if owner is None or owner["cliente_id"] != client_id:
+            return None
+        return process_id, ""
+
+    def _start_reply(self, entry_id: int) -> None:
+        thread = threading.Thread(target=self._reply_entry, args=(entry_id,), daemon=True)
+        self._reply_thread = thread
+        thread.start()
+
+    def _reply_entry(self, entry_id: int) -> None:
+        db = open_database(self._data_dir)
+        try:
+            write_followup(db, self._data_dir, entry_id, reopen_on_failure=False)
+        except Exception as exc:
+            publish_notice(self._data_dir, str(exc))
+        finally:
+            db.close()
+            self.backgroundDone.emit()
 
     @Slot(str, str, result=int)
     def createClient(self, name: str, status: str) -> int:  # noqa: N802

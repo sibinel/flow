@@ -119,7 +119,8 @@ class WindowLinkTest(unittest.TestCase):
         self.assertIn("controller.whatsappNotice", qml)
         self.assertIn("controller.qrImage", qml)
         self.assertIn("controller.approve(", qml)
-        self.assertIn("controller.indicate(", qml)
+        self.assertIn("controller.indicatePending(", qml)
+        self.assertIn("Indicar e responder", qml)
 
     def test_late_open_runs_the_morning_slot_once(self) -> None:
         _bruno, phone, clean = self._prepare_queue()
