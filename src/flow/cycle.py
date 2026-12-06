@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from flow.classify import Classifier, ReadTool
-from flow.llm import CloudLLM, load_model_key
+from flow.llm import configured_model
 from flow.notice import publish_notice
 from flow.store import add_sent_trecho
 from flow.whatsapp import commit_cursor, discard_cursor
@@ -378,7 +378,7 @@ def write_followup(
     if connection.in_transaction:
         connection.commit()
     try:
-        draft = CloudLLM(connection, api_key=load_model_key(data_dir)).complete(
+        draft = configured_model(connection, data_dir).complete(
             "rascunho",
             client_id=int(entry["cliente_id"]),
             message=entry["texto"],

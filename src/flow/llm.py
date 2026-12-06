@@ -1,4 +1,4 @@
-"""LLM na nuvem, no padrão OpenAI.
+"""LLM na nuvem. O provedor vem de modelo.json: openai, grok ou claude.
 
 O texto do cliente sai da máquina só nesta chamada, e só o pedaço da tarefa.
 A classificação leva a mensagem, o nome, os contatos e a lista de processos.
@@ -12,12 +12,20 @@ import json
 import sqlite3
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 
 from flow.store import search_trechos_do_cliente, search_trechos_relevantes
 
 CHAT_URL = "https://api.openai.com/v1/chat/completions"
 MODEL = "gpt-4o-mini"
+GROK_URL = "https://api.x.ai/v1/chat/completions"
+GROK_MODEL = "grok-4.7"
+CLAUDE_URL = "https://api.anthropic.com/v1/messages"
+CLAUDE_MODEL = "claude-sonnet-5-5"
+ANTHROPIC_VERSION = "2026-10-21"
+CLAUDE_MAX_TOKENS = 1024
+_PROVIDERS = frozenset({"openai", "grok", "claude"})
 
 _SYSTEM = {
     "classificacao": (
@@ -35,28 +43,61 @@ _SYSTEM = {
 }
 
 
-def load_model_key(data_dir: Path) -> str:
-    """Chave no arquivo local. Sem o arquivo, a chamada não sai."""
+@dataclass(frozen=True)
+class ModelSettings:
+    api_key: str
+    provider: str
+
+
+def load_model_settings(data_dir: Path) -> ModelSettings:
+    """Chave e provedor no arquivo local. Sem provedor, fica a OpenAI."""
     path = Path(data_dir) / "modelo.json"
     if not path.is_file():
-        return ""
+        return ModelSettings("", "openai")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, UnicodeError):
-        return ""
+        return ModelSettings("", "openai")
     if not isinstance(data, dict):
-        return ""
+        return ModelSettings("", "openai")
     key = data.get("api_key")
-    if not isinstance(key, str):
-        return ""
-    return key.strip()
+    api_key = key.strip() if isinstance(key, str) else ""
+    raw = data.get("provider")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return ModelSettings(api_key, "openai")
+    if not isinstance(raw, str):
+        return ModelSettings(api_key, "")
+    return ModelSettings(api_key, raw.strip().casefold())
+
+
+def load_model_key(data_dir: Path) -> str:
+    """Chave no arquivo local. Sem o arquivo, a chamada não sai."""
+    return load_model_settings(data_dir).api_key
+
+
+def configured_model(connection: sqlite3.Connection, data_dir: Path, transport=None) -> CloudLLM:
+    """O modelo que o arquivo pede. A janela não escolhe o provedor."""
+    settings = load_model_settings(data_dir)
+    return CloudLLM(
+        connection,
+        transport=transport,
+        api_key=settings.api_key,
+        provider=settings.provider,
+    )
 
 
 class CloudLLM:
-    def __init__(self, connection: sqlite3.Connection, transport=None, api_key: str = "") -> None:
+    def __init__(
+        self,
+        connection: sqlite3.Connection,
+        transport=None,
+        api_key: str = "",
+        provider: str = "openai",
+    ) -> None:
         self._db = connection
         self._transport = transport or post_chat
         self._api_key = api_key
+        self._provider = str(provider or "openai").strip().casefold()
 
     def tool_names(self) -> tuple[str, ...]:
         return ()
@@ -74,15 +115,19 @@ class CloudLLM:
             raise ValueError("tarefa desconhecida")
         if not self._api_key:
             raise RuntimeError("chave do modelo ausente")
+        if self._provider not in _PROVIDERS:
+            raise RuntimeError("provedor do modelo desconhecido")
         piece = _piece(self._db, task, entry_id, client_id, message, query)
-        body = {
-            "model": MODEL,
-            "messages": [
-                {"role": "system", "content": _SYSTEM[task]},
-                {"role": "user", "content": json.dumps(piece, ensure_ascii=False)},
-            ],
-        }
-        response = self._transport(CHAT_URL, body, _headers(self._api_key))
+        if self._provider == "claude":
+            response = self._transport(
+                CLAUDE_URL,
+                _claude_body(task, piece),
+                _claude_headers(self._api_key),
+            )
+            return _claude_text(response)
+        url = GROK_URL if self._provider == "grok" else CHAT_URL
+        model = GROK_MODEL if self._provider == "grok" else MODEL
+        response = self._transport(url, _chat_body(model, task, piece), _headers(self._api_key))
         return _text(response)
 
 
@@ -106,6 +151,48 @@ def _headers(api_key: str) -> dict[str, str]:
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     return headers
+
+
+def _chat_body(model: str, task: str, piece: dict) -> dict:
+    return {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": _SYSTEM[task]},
+            {"role": "user", "content": json.dumps(piece, ensure_ascii=False)},
+        ],
+    }
+
+
+def _claude_headers(api_key: str) -> dict[str, str]:
+    return {
+        "content-type": "application/json",
+        "x-api-key": api_key,
+        "anthropic-version": ANTHROPIC_VERSION,
+    }
+
+
+def _claude_body(task: str, piece: dict) -> dict:
+    return {
+        "model": CLAUDE_MODEL,
+        "max_tokens": CLAUDE_MAX_TOKENS,
+        "system": _SYSTEM[task],
+        "messages": [
+            {"role": "user", "content": json.dumps(piece, ensure_ascii=False)},
+        ],
+    }
+
+
+def _claude_text(payload: dict) -> str:
+    parts: list[str] = []
+    for block in payload.get("content") or []:
+        if not isinstance(block, dict) or block.get("type") != "text":
+            continue
+        text = block.get("text")
+        if isinstance(text, str) and text:
+            parts.append(text)
+    if not parts:
+        raise RuntimeError("o modelo não devolveu texto")
+    return "".join(parts)
 
 
 def _piece(

@@ -15,7 +15,7 @@ from PySide6.QtCore import Property, QCoreApplication, QObject, Qt, QTimer, Sign
 from flow.classify import Classifier, ReadTool
 from flow.cycle import DayCycle, write_followup
 from flow.harness import Harness
-from flow.llm import CloudLLM, load_model_key
+from flow.llm import configured_model
 from flow.notice import clear_notice, publish_notice, read_notice
 from flow.mail import ImapReader, load_mail_account
 from flow.microsoft import MicrosoftAuthError, ensure_access_token, sign_in
@@ -695,11 +695,7 @@ class Controller(QObject):
         transport=None,
     ) -> str:
         """Chama o modelo com o pedaço da tarefa. Não envia."""
-        return CloudLLM(
-            self._db,
-            transport=transport,
-            api_key=load_model_key(self._data_dir),
-        ).complete(
+        return configured_model(self._db, self._data_dir, transport).complete(
             task,
             entry_id=entry_id,
             client_id=client_id,
@@ -729,13 +725,10 @@ class Controller(QObject):
         """Busca trechos do cliente citado e grava o rascunho. Não envia."""
         self.clearSearchCandidates()
         generation = self._search_generation
-        key = load_model_key(self._data_dir)
+        model = configured_model(self._db, self._data_dir, transport)
         if transport is not None:
             try:
-                hit = Harness(
-                    self._db,
-                    CloudLLM(self._db, transport=transport, api_key=key),
-                ).search(phrase, client_id=client_id)
+                hit = Harness(self._db, model).search(phrase, client_id=client_id)
             except Exception as exc:
                 publish_notice(self._data_dir, str(exc))
                 self._reload()
@@ -751,7 +744,7 @@ class Controller(QObject):
             return hit.draft_id
         if not client_id:
             try:
-                candidates = Harness(self._db, CloudLLM(self._db, api_key=key)).candidates(phrase)
+                candidates = Harness(self._db, model).candidates(phrase)
             except Exception:
                 # Deixe a busca em segundo plano relatar o erro normalmente.
                 pass
@@ -772,7 +765,7 @@ class Controller(QObject):
             try:
                 hit = Harness(
                     db,
-                    CloudLLM(db, api_key=load_model_key(self._data_dir)),
+                    configured_model(db, self._data_dir),
                 ).search(phrase, client_id=client_id)
             except Exception as exc:
                 db.rollback()
