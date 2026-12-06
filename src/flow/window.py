@@ -10,6 +10,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 
 from flow.controller import Controller
+from flow.log import configure_log, info
 
 
 def _theme() -> None:
@@ -33,6 +34,8 @@ def open_window(data_root: Path | None = None):
     app = QGuiApplication.instance() or QGuiApplication(sys.argv)
     engine = QQmlApplicationEngine()
     controller = Controller(data_root)
+    if configure_log(Path(controller.dataDirectory)):
+        info("Flow aberto")
     controller.watch_schedule()
     engine.rootContext().setContextProperty("controller", controller)
     engine.load(qml_file())
