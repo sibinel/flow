@@ -13,6 +13,7 @@ from pathlib import Path
 
 from flow.classify import Classifier, ReadTool
 from flow.llm import configured_model
+from flow.log import error, info
 from flow.notice import publish_notice
 from flow.store import add_sent_trecho
 from flow.whatsapp import commit_cursor, discard_cursor
@@ -176,6 +177,7 @@ class DayCycle:
         slot_at = self._open_slot(now)
         if slot_at is None or self._done(slot_at):
             return CycleQueue((), (), False, ())
+        info("ciclo iniciado")
         collect_ok = True
         if collect is not None:
             try:
@@ -183,16 +185,18 @@ class DayCycle:
                     collect_ok = False
                 self._db.commit()
                 commit_cursor(self._db)
-            except Exception:
+            except Exception as exc:
                 self._db.rollback()
                 discard_cursor(self._db)
+                error(f"coleta falhou: {exc}")
                 collect_ok = False
         try:
             sent = self._execute(slot_at, dispatch)
             drafts, pendings = self._queue(slot_at)
             self._db.commit()
-        except Exception:
+        except Exception as exc:
             self._db.rollback()
+            error(f"ciclo falhou: {exc}")
             raise
         if collect_ok:
             save_config(
@@ -200,6 +204,12 @@ class DayCycle:
                 self.config,
                 slot_at.isoformat(timespec="seconds"),
             )
+        info(
+            "ciclo concluído: "
+            f"{_qty(len(drafts), 'rascunho', 'rascunhos')}, "
+            f"{_qty(len(pendings), 'pendência', 'pendências')}, "
+            f"{_qty(len(sent), 'envio', 'envios')}"
+        )
         return CycleQueue(drafts, pendings, True, tuple(sent))
 
     def _open_slot(self, now: datetime) -> datetime | None:
@@ -409,6 +419,10 @@ def write_followup(
         (entry_id, text, entry_id),
     )
     connection.commit()
+
+
+def _qty(value: int, one: str, many: str) -> str:
+    return f"{value} {one if value == 1 else many}"
 
 
 def _already_sent(connection: sqlite3.Connection, draft_id: int) -> bool:

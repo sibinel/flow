@@ -16,6 +16,7 @@ from flow.classify import Classifier, ReadTool
 from flow.cycle import DayCycle, write_followup
 from flow.harness import Harness
 from flow.llm import configured_model
+from flow.log import error, info
 from flow.notice import clear_notice, publish_notice, read_notice
 from flow.mail import ImapReader, load_mail_account
 from flow.microsoft import MicrosoftAuthError, ensure_access_token, sign_in
@@ -162,15 +163,18 @@ class Controller(QObject):
                         account.user,
                         account.password,
                     )
+                info(f"coleta de e-mail gravou {len(result)}")
                 if getattr(result, "failures", []):
                     ok = False
                     errors.append(f"E-mail: {len(result.failures)} mensagem(ns) não gravada(s).")
             except Exception as exc:
                 ok = False
+                error(f"coleta de e-mail falhou: {exc}")
                 errors.append(f"E-mail: falha na coleta ({exc}).")
         try:
             if session_ready(whatsapp_session(self._data_dir)):
                 result = WhatsAppReader(db, self._data_dir).ingest()
+                info(f"coleta de WhatsApp gravou {len(result)}")
                 if getattr(result, "failures", []):
                     ok = False
                     errors.append(f"WhatsApp: {len(result.failures)} mensagem(ns) não gravada(s).")
@@ -178,12 +182,26 @@ class Controller(QObject):
                     errors.append("WhatsApp: " + "; ".join(dict.fromkeys(result.warnings)))
         except Exception as exc:
             ok = False
+            error(f"coleta de WhatsApp falhou: {exc}")
             errors.append(f"WhatsApp: falha na coleta ({exc}).")
         if errors:
             publish_notice(self._data_dir, " ".join(errors))
         return ok
 
     def _dispatch_approved(self, draft_id: int, channel: str, connection=None) -> bool:
+        info(f"envio do rascunho {draft_id} por {channel}")
+        try:
+            sent = self._deliver_approved(draft_id, channel, connection)
+        except Exception as exc:
+            error(f"envio do rascunho {draft_id} por {channel} falhou: {exc}")
+            raise
+        if sent:
+            info(f"envio do rascunho {draft_id} por {channel} ok")
+        else:
+            error(f"envio do rascunho {draft_id} por {channel} não saiu")
+        return sent
+
+    def _deliver_approved(self, draft_id: int, channel: str, connection=None) -> bool:
         db = self._db if connection is None else connection
         if channel == "email":
             account = load_mail_account(self._data_dir)
@@ -445,6 +463,12 @@ class Controller(QObject):
             publish_notice(self._data_dir, notice)
         self._reload()
         self.selectClient(client_id)
+        process_label = str(process) if process else "nenhum"
+        extra = " com rascunho" if reply else ""
+        info(
+            f"indicação da entrada {entry_id} no cliente {client_id}, "
+            f"processo {process_label}{extra}"
+        )
         if reply:
             self._start_reply(entry_id)
         return True
@@ -615,6 +639,7 @@ class Controller(QObject):
     def ingest_mail(self, host: str, port: int, user: str, password: str) -> list[int]:
         """Lê a caixa IMAP. Não classifica e não envia."""
         entry_ids = ImapReader(self._db, self._data_dir).ingest(host, port, user, password)
+        info(f"coleta de e-mail gravou {len(entry_ids)}")
         self._db.commit()
         if entry_ids.failures:
             publish_notice(self._data_dir, f"E-mail: {len(entry_ids.failures)} mensagem(ns) não gravada(s).")
@@ -625,19 +650,26 @@ class Controller(QObject):
         self, draft_id: int, host: str, port: int, sender: str, password: str
     ) -> bool:
         """Envia só rascunho aprovado. Sem aprovação, a tool de envio não entra."""
+        info(f"envio do rascunho {draft_id} por email")
         sender_tool = SmtpSender(self._db)
         try:
             sent = sender_tool.send(draft_id, host, port, sender, password)
-        except Exception:
+        except Exception as exc:
+            error(f"envio do rascunho {draft_id} por email falhou: {exc}")
             self._reload()
             raise
         self._db.commit()
         self._reload()
+        if sent:
+            info(f"envio do rascunho {draft_id} por email ok")
+        else:
+            error(f"envio do rascunho {draft_id} por email não saiu")
         return sent
 
     def ingest_whatsapp(self, runner=None) -> list[int]:
         """Lê o WhatsApp. Sem sessão gravada, para até um QR novo. Não envia."""
         entry_ids = WhatsAppReader(self._db, self._data_dir, runner).ingest()
+        info(f"coleta de WhatsApp gravou {len(entry_ids)}")
         self._db.commit()
         commit_cursor(self._db)
         if entry_ids.failures:
@@ -649,14 +681,20 @@ class Controller(QObject):
 
     def send_approved_whatsapp(self, draft_id: int, runner=None) -> bool:
         """Envia só rascunho aprovado. Sem sessão, a tool de envio não entra."""
+        info(f"envio do rascunho {draft_id} por whatsapp")
         sender = WhatsAppSender(self._db, self._data_dir, runner)
         try:
             sent = sender.send(draft_id)
-        except Exception:
+        except Exception as exc:
+            error(f"envio do rascunho {draft_id} por whatsapp falhou: {exc}")
             self._reload()
             raise
         self._db.commit()
         self._reload()
+        if sent:
+            info(f"envio do rascunho {draft_id} por whatsapp ok")
+        else:
+            error(f"envio do rascunho {draft_id} por whatsapp não saiu")
         return sent
 
     @Slot()

@@ -15,6 +15,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from flow.log import error, info
 from flow.store import search_trechos_do_cliente, search_trechos_relevantes
 
 CHAT_URL = "https://api.openai.com/v1/chat/completions"
@@ -113,22 +114,35 @@ class CloudLLM:
     ) -> str:
         if task not in _SYSTEM:
             raise ValueError("tarefa desconhecida")
+        provider = self._provider
         if not self._api_key:
+            error(f"modelo {provider} {task} falhou: chave do modelo ausente")
             raise RuntimeError("chave do modelo ausente")
-        if self._provider not in _PROVIDERS:
+        if provider not in _PROVIDERS:
+            error(f"modelo {provider} {task} falhou: provedor do modelo desconhecido")
             raise RuntimeError("provedor do modelo desconhecido")
-        piece = _piece(self._db, task, entry_id, client_id, message, query)
-        if self._provider == "claude":
-            response = self._transport(
-                CLAUDE_URL,
-                _claude_body(task, piece),
-                _claude_headers(self._api_key),
-            )
-            return _claude_text(response)
-        url = GROK_URL if self._provider == "grok" else CHAT_URL
-        model = GROK_MODEL if self._provider == "grok" else MODEL
-        response = self._transport(url, _chat_body(model, task, piece), _headers(self._api_key))
-        return _text(response)
+        info(f"modelo {provider} {task}")
+        try:
+            piece = _piece(self._db, task, entry_id, client_id, message, query)
+            if provider == "claude":
+                response = self._transport(
+                    CLAUDE_URL,
+                    _claude_body(task, piece),
+                    _claude_headers(self._api_key),
+                )
+                text = _claude_text(response)
+            else:
+                url = GROK_URL if provider == "grok" else CHAT_URL
+                model = GROK_MODEL if provider == "grok" else MODEL
+                response = self._transport(
+                    url, _chat_body(model, task, piece), _headers(self._api_key)
+                )
+                text = _text(response)
+        except Exception as exc:
+            error(f"modelo {provider} {task} falhou: {exc}")
+            raise
+        info(f"modelo {provider} {task} ok")
+        return text
 
 
 def post_chat(url: str, body: dict, headers: dict) -> dict:
